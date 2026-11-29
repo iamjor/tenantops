@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,6 +31,16 @@ const useRing = (path: string) => {
 };
 
 describe("key rotation covers every encrypted column", () => {
+  // Rotation runs as a CLI process (no web or worker sessions); the test pool takes that name.
+  const savedProcess = process.env.TENANTOPS_PROCESS;
+  beforeAll(() => {
+    process.env.TENANTOPS_PROCESS = "cli";
+  });
+  afterAll(() => {
+    if (savedProcess === undefined) delete process.env.TENANTOPS_PROCESS;
+    else process.env.TENANTOPS_PROCESS = savedProcess;
+  });
+
   it("re-encrypts all registered envelopes so the old key can be removed without data loss", async () => {
     const savedRing = process.env.TENANTOPS_ROOT_KEY_FILE;
     try {

@@ -6,34 +6,37 @@ Reviewed 21 November 2026 for version 0.1.0. Commands use the Compose project na
 
 Run inside the web container (`docker compose exec tenantops-web node dist/cli.mjs <command>`), or with `npm run cli -- <command>` in development.
 
-| Command                                       | Purpose                                                                      |
-| --------------------------------------------- | ---------------------------------------------------------------------------- |
-| `migrate`                                     | Apply migrations and runtime grants (owner credential)                       |
-| `bootstrap-admin --email E --name N`          | First admin only. Refuses if any admin exists                                |
-| `reset-link --email E`                        | Single-use password reset link (30 minutes). MFA stays required              |
-| `reset-mfa --email E`                         | Clear a lost second factor. Audited, ends sessions                           |
-| `generate-key --file PATH`                    | Create a key ring or add a new active key                                    |
-| `rekey [--check]`                             | Re-encrypt every encrypted column with the active key; `--check` only counts |
-| `create-workspace --name N --mode demo\|live` | Create a workspace                                                           |
-| `load-demo --workspace ID`                    | Load synthetic data into a demo workspace                                    |
-| `check-config`                                | Validate configuration and the key ring                                      |
-| `check-deployment`                            | Probe runtime database privileges and key-ring readability (read-only)       |
-| `recovery-manifest --out PATH                 | -`                                                                           | Record row counts, schema, image hashes and key-ring readability for a backup |
-| `verify-restore --expect PATH`                | Compare a restored database with its manifest and probe privileges           |
-| `check-mfa --email E`                         | Check one authenticator code (stdin) against a restored seed, read-only      |
+| Command                                       | Purpose                                                                                                                                                                                 |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `migrate`                                     | Apply migrations and runtime grants (owner credential)                                                                                                                                  |
+| `bootstrap-admin --email E --name N`          | First admin only. Refuses if any admin exists                                                                                                                                           |
+| `reset-link --email E`                        | Single-use password reset link (30 minutes). MFA stays required                                                                                                                         |
+| `reset-mfa --email E`                         | Clear a lost second factor. Audited, ends sessions                                                                                                                                      |
+| `generate-key --file PATH`                    | Create a key ring or add a new active key                                                                                                                                               |
+| `rekey [--check [--require-quiet]]`           | Re-encrypt every encrypted column with the active key (web and worker stopped); `--check` only counts. Exit 0 healthy, 2 values under another key or unreadable, 3 web/worker connected |
+| `retire-key --file PATH --id N`               | Remove an unused, non-active key from a key-ring file (web and worker stopped)                                                                                                          |
+| `merge-key --from BACKUP --into PATH`         | Add keys missing from a key ring from a backup ring; refuses key-id conflicts                                                                                                           |
+| `create-workspace --name N --mode demo\|live` | Create a workspace                                                                                                                                                                      |
+| `load-demo --workspace ID`                    | Load synthetic data into a demo workspace                                                                                                                                               |
+| `check-config`                                | Validate configuration and the key ring                                                                                                                                                 |
+| `check-deployment`                            | Probe runtime database privileges and key-ring readability (read-only)                                                                                                                  |
+| `recovery-manifest --out PATH                 | -`                                                                                                                                                                                      | Record row counts, schema, image hashes and key-ring readability for a backup |
+| `verify-restore --expect PATH`                | Compare a restored database with its manifest and probe privileges                                                                                                                      |
+| `check-mfa --email E`                         | Check one authenticator code (stdin) against a restored seed, read-only                                                                                                                 |
+| `check-wrong-key --expect PATH`               | Restore drill: prove restored values do not open with a wrong key ring                                                                                                                  |
 
 ## Routine tasks
 
-| Task                                | Frequency                          | How                                                                                                  |
-| ----------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Review findings and failed jobs     | Daily                              | Dashboard, Jobs                                                                                      |
-| Check capability states             | Weekly and after Microsoft changes | Connection, run discovery                                                                            |
-| Backup                              | Daily                              | [backup-restore.md](backup-restore.md)                                                               |
-| Certificate expiry                  | Monthly                            | Apps and credentials lists the TenantOps apps; rotate 30 days ahead                                  |
-| Key rotation                        | Yearly or on suspicion             | `generate-key`, `rekey` until 0 remaining and 0 unreadable, verified backup, then remove the old key |
-| Restore drill                       | Quarterly and after major upgrades | `scripts/ops/restore-drill.sh` ([backup-restore.md](backup-restore.md))                              |
-| Dependency and image updates        | Monthly                            | Update pins, run the full test suite, rebuild                                                        |
-| Review MCP clients and AI providers | Quarterly                          | Integrations                                                                                         |
+| Task                                | Frequency                          | How                                                                                             |
+| ----------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Review findings and failed jobs     | Daily                              | Dashboard, Jobs                                                                                 |
+| Check capability states             | Weekly and after Microsoft changes | Connection, run discovery                                                                       |
+| Backup                              | Daily                              | [backup-restore.md](backup-restore.md)                                                          |
+| Certificate expiry                  | Monthly                            | Apps and credentials lists the TenantOps apps; rotate 30 days ahead                             |
+| Key rotation                        | Yearly or on suspicion             | Maintenance window with web and worker stopped ([key rotation](backup-restore.md#key-rotation)) |
+| Restore drill                       | Quarterly and after major upgrades | `scripts/ops/restore-drill.sh` ([backup-restore.md](backup-restore.md))                         |
+| Dependency and image updates        | Monthly                            | Update pins, run the full test suite, rebuild                                                   |
+| Review MCP clients and AI providers | Quarterly                          | Integrations                                                                                    |
 
 ## Worker
 

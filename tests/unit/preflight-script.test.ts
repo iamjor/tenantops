@@ -19,6 +19,8 @@ function checkout(env: string) {
     join(dir, "docker/postgres/01-app-role.sh"),
   );
   mkdirSync(join(dir, "secrets", "connector"), { recursive: true });
+  chmodSync(join(dir, "secrets"), 0o700);
+  chmodSync(join(dir, "secrets", "connector"), 0o700);
   for (const f of [
     "postgres_password",
     "app_db_password",
@@ -37,7 +39,12 @@ function checkout(env: string) {
     });
     return { status: r.status, out: r.stdout + r.stderr };
   };
-  return { dir, run, done: () => rmSync(dir, { recursive: true, force: true }) };
+  const done = () => {
+    // Restore traversal so cleanup works after permission tests.
+    spawnSync("chmod", ["-R", "u+rwx", dir]);
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { dir, run, done };
 }
 const GOOD = "APP_BASE_URL=https://tenantops.example.com\nTRUST_PROXY_IP_HEADER=none\n";
 
@@ -67,7 +74,7 @@ describe("host preflight", () => {
       expect(r.out).toContain("FAIL secrets/keyring.json is missing");
       expect(r.out).toContain("FAIL secrets/database_url is empty");
       expect(r.out).toContain("FAIL secrets/app_db_password has mode 644");
-      expect(r.out).toContain("connector file(s) are readable by other users");
+      expect(r.out).toContain("FAIL secrets/connector/read.pem has mode 644");
       const owner = spawnSync("bash", [script, c.dir], {
         encoding: "utf8",
         env: { ...process.env, PG_UID: "999", APP_UID: uid },
@@ -101,6 +108,79 @@ describe("host preflight", () => {
       } finally {
         c.done();
       }
+    }
+  });
+
+  // Permission checks need a non-root test user (root bypasses file permissions).
+  const nonRoot = userInfo().uid !== 0;
+
+  it.runIf(nonRoot)(
+    "fails on group-readable certificates and on connector entries owned by another user",
+    () => {
+      const c = checkout(GOOD);
+      try {
+        writeFileSync(join(c.dir, "secrets", "connector", "read.pfx"), "synthetic");
+        chmodSync(join(c.dir, "secrets", "connector", "read.pfx"), 0o640);
+        let r = c.run();
+        expect(r.status).toBe(1);
+        expect(r.out).toContain("FAIL secrets/connector/read.pfx has mode 640");
+        chmodSync(join(c.dir, "secrets", "connector", "read.pfx"), 0o600);
+        r = c.run();
+        expect(r.out).toContain("OK   connector certificates: owner UID");
+        const other = spawnSync("bash", [script, c.dir], {
+          encoding: "utf8",
+          env: { ...process.env, PG_UID: uid, APP_UID: "1000" === uid ? "1001" : "1000" },
+        });
+        expect(other.stdout).toMatch(/FAIL secrets\/connector\/read.pfx is owned by UID/);
+      } finally {
+        c.done();
+      }
+    },
+  );
+
+  it.runIf(nonRoot)("reports directories it cannot inspect as failures, never as OK or missing", () => {
+    const c = checkout(GOOD);
+    try {
+      writeFileSync(join(c.dir, "secrets", "connector", "read.pfx"), "synthetic");
+      chmodSync(join(c.dir, "secrets", "connector", "read.pfx"), 0o600);
+      chmodSync(join(c.dir, "secrets", "connector"), 0o000);
+      let r = c.run();
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("FAIL secrets/connector/ cannot be inspected by this user; rerun with sudo");
+      expect(r.out).not.toContain("OK   connector certificates");
+      chmodSync(join(c.dir, "secrets", "connector"), 0o700);
+
+      // A subdirectory that cannot be listed makes the listing incomplete: a failure.
+      mkdirSync(join(c.dir, "secrets", "connector", "old"), { mode: 0o700 });
+      chmodSync(join(c.dir, "secrets", "connector", "old"), 0o000);
+      r = c.run();
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("cannot be listed completely");
+      expect(r.out).not.toContain("OK   connector certificates");
+      chmodSync(join(c.dir, "secrets", "connector", "old"), 0o700);
+
+      // The secrets directory without search permission: nothing is reported missing or OK.
+      chmodSync(join(c.dir, "secrets"), 0o600);
+      r = c.run();
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("FAIL secrets/ cannot be inspected by this user");
+      expect(r.out).not.toMatch(/is missing|OK {3}secrets\/\w/);
+      chmodSync(join(c.dir, "secrets"), 0o700);
+    } finally {
+      c.done();
+    }
+  });
+
+  it("fails when the secrets directory is accessible by group or others", () => {
+    const c = checkout(GOOD);
+    try {
+      chmodSync(join(c.dir, "secrets"), 0o750);
+      const r = c.run();
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("FAIL secrets/ has mode 750");
+      expect(r.out).not.toContain(SENTINEL);
+    } finally {
+      c.done();
     }
   });
 });

@@ -23,18 +23,24 @@ const HELP = `TenantOps CLI
   reset-link --email E                        print a single-use password reset link (local accounts)
   reset-mfa --email E                         clear a lost second factor (audited, ends sessions)
   generate-key --file PATH                    create a key ring, or add a new active key to it
-  rekey [--check]                             re-encrypt stored secrets with the active key (--check: count only)
+  rekey [--check [--require-quiet]]           re-encrypt stored secrets with the active key (--check: count only)
+  retire-key --file PATH --id N               remove an unused, non-active key from a key-ring file
+  merge-key --from BACKUP --into PATH         add keys missing from a key ring from a backup ring
+  exit status of rekey, retire-key, merge-key: 0 ok, 2 unhealthy or refused, 3 web/worker still connected
   create-workspace --name N --mode demo|live  create a workspace
   load-demo --workspace ID                    load synthetic demo inventory into a demo workspace
   check-config                                validate configuration without starting services
   recovery-manifest --out PATH                record row counts, schema and key-ring readability for a backup
   verify-restore --expect PATH                compare a restored database with its manifest, probe privileges
   check-mfa --email E                         check one TOTP code (from stdin) against a restored seed, read-only
-  check-deployment                            probe runtime database privileges and key-ring readability, read-only`;
+  check-deployment                            probe runtime database privileges and key-ring readability, read-only
+  check-wrong-key --expect PATH               restore drill: prove the data does not open with a wrong key ring`;
 
 async function main() {
   const cmd = process.argv[2];
-  process.env.TENANTOPS_PROCESS ??= "cli";
+  // Always "cli", also inside the web image (which sets TENANTOPS_PROCESS=web): key maintenance
+  // tells CLI sessions apart from web and worker sessions by this name.
+  process.env.TENANTOPS_PROCESS = "cli";
   switch (cmd) {
     case "migrate":
       await runMigrations();
@@ -49,6 +55,27 @@ async function main() {
       console.log(
         `Key ring written to ${file}. Active key: ${JSON.parse(next).active}. Run "rekey" after adding a key.`,
       );
+      return;
+    }
+    case "merge-key": {
+      // Adds keys missing from the current ring from a backup ring. Never changes the active key or
+      // removes a key; a key id with different bytes in both rings is a conflict and nothing is written.
+      const { mergeKeyRings, writeKeyRingFile } = await import("../server/crypto/keyfile");
+      const into = need("into");
+      const m = mergeKeyRings(readFileSync(into, "utf8"), readFileSync(need("from"), "utf8"));
+      if (m.conflicts.length > 0) {
+        console.log(
+          `REFUSED key id(s) ${m.conflicts.join(", ")} differ between the rings. Nothing was changed.`,
+        );
+        process.exitCode = 2;
+        return;
+      }
+      if (m.added.length === 0) {
+        console.log("Nothing to add: every key of the backup ring is already present.");
+        return;
+      }
+      writeKeyRingFile(into, m.text);
+      console.log(`Added key id(s) ${m.added.join(", ")} to ${into}. The active key is unchanged.`);
       return;
     }
     case "check-config": {
@@ -86,29 +113,79 @@ async function main() {
         return;
       }
       case "rekey": {
-        const { rekeyAll, rekeyCheck } = await import("../server/crypto/rekey");
+        // Exit status: 0 healthy, 2 values remain under another key or do not open, 3 other
+        // application sessions are connected (rekey refuses; --check --require-quiet reports it).
+        const { rekeyAll, rekeyCheck, WritersActiveError } = await import("../server/crypto/rekey");
         if (process.argv.includes("--check")) {
-          // Read-only: counts per encrypted column, no value is changed or printed.
+          // Read-only: counts per encrypted column; no value is changed or printed.
           const r = await rekeyCheck();
           console.log(`Active key: ${r.activeKey}`);
           for (const [name, c] of Object.entries(r.columns))
             console.log(
-              `${name}: ${c.total} values, ${c.active} under the active key, ${c.total - c.readable} unreadable`,
+              `${name}: ${c.total} values, ${c.total - c.active} under another key, ${c.total - c.readable} unreadable`,
+            );
+          console.log(`REKEY_CHECK remaining=${r.remaining} unreadable=${r.unreadable} writers=${r.writers}`);
+          if (r.remaining > 0 || r.unreadable > 0) process.exitCode = 2;
+          else if (r.writers > 0 && process.argv.includes("--require-quiet")) process.exitCode = 3;
+          if (r.writers > 0)
+            console.log(
+              "Web, worker or other application sessions are connected: not a quiet point for key changes.",
             );
           return;
         }
-        const r = await rekeyAll();
+        let r;
+        try {
+          r = await rekeyAll();
+        } catch (e) {
+          if (e instanceof WritersActiveError) {
+            console.log(`REFUSED ${e.message}.`);
+            process.exitCode = 3;
+            return;
+          }
+          throw e;
+        }
         for (const [name, c] of Object.entries(r.columns))
           console.log(
             `${name}: re-encrypted ${c.reencrypted}, ${c.total - c.active} still under another key, ${c.total - c.readable} unreadable`,
           );
-        console.log(
-          `Re-encrypted ${r.reencrypted} values. Remaining under other keys: ${r.remaining}. Unreadable: ${r.unreadable}.`,
-        );
+        console.log(`REKEY remaining=${r.remaining} unreadable=${r.unreadable} reencrypted=${r.reencrypted}`);
         if (r.remaining > 0 || r.unreadable > 0) {
-          console.log("Keep every old key in the key ring until both counts are 0.");
-          process.exitCode = 1;
-        } else console.log("No value uses an older key. An old key may be removed after a verified backup.");
+          console.log("Keep every old key until a quiet check reports remaining=0 and unreadable=0.");
+          process.exitCode = 2;
+        }
+        return;
+      }
+      case "retire-key": {
+        // Removes a non-active key from a key-ring FILE (mounted writable) after proving that no
+        // stored value uses it and everything opens without it. Writers must be stopped.
+        const { otherApplicationSessions, referencesToKey } = await import("../server/crypto/rekey");
+        const { retireKeyFromRing, writeKeyRingFile } = await import("../server/crypto/keyfile");
+        const { parseKeyRing } = await import("../server/crypto/keyring");
+        const { scanEnvelopes } = await import("../server/crypto/envelopes");
+        const file = need("file");
+        const id = need("id");
+        const writers = await otherApplicationSessions();
+        if (writers > 0) {
+          console.log(
+            `REFUSED ${writers} other application session(s) are connected; stop web and worker first.`,
+          );
+          process.exitCode = 3;
+          return;
+        }
+        const next = retireKeyFromRing(readFileSync(file, "utf8"), id);
+        const refs = await referencesToKey(id);
+        let unreadable = 0;
+        for (const c of Object.values(await scanEnvelopes(parseKeyRing(next))))
+          unreadable += c.total - c.readable;
+        if (refs > 0 || unreadable > 0) {
+          console.log(
+            `REFUSED key ${id} is still needed: ${refs} values use it, ${unreadable} values would not open without it.`,
+          );
+          process.exitCode = 2;
+          return;
+        }
+        writeKeyRingFile(file, next);
+        console.log(`Key ${id} removed from ${file}. Keep the previous key ring in the protected backup.`);
         return;
       }
       case "recovery-manifest": {
@@ -160,6 +237,17 @@ async function main() {
         }
         console.log(failed === 0 ? "Deployment checks passed." : `Deployment checks failed: ${failed}.`);
         if (failed) process.exitCode = 1;
+        return;
+      }
+      case "check-wrong-key": {
+        // Restore drill: run with a deliberately wrong key ring. Only the exact line
+        // WRONG_KEY_RESULT=fail-closed with exit status 0 means the expected cryptographic result.
+        const { checkWrongKey } = await import("../server/ops/recovery");
+        const r = await checkWrongKey(JSON.parse(readFileSync(need("expect"), "utf8")));
+        console.log(
+          `WRONG_KEY_RESULT=${r.result}${r.reason ? ` reason=${r.reason.replace(/\s+/g, "_")}` : ""}`,
+        );
+        process.exitCode = r.result === "fail-closed" ? 0 : r.result === "opened" ? 3 : 1;
         return;
       }
       case "check-mfa": {

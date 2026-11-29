@@ -208,7 +208,7 @@ Then run the host preflight from the updated checkout (available from the releas
 scripts/ops/preflight.sh
 ```
 
-Stop on any `FAIL` line and fix it before migrating: missing or empty secret files, files readable by other users, PostgreSQL password files not owned by UID 999 or the other secret files not owned by the web/worker user (UID 1000), a base URL that is not HTTPS (loopback HTTP only for test installations), an unsupported proxy header, or SSO settings without the `compose.sso.yaml` override and its secret. `WARN` lines need a conscious decision, for example a trusted proxy header that is only correct when every request passes through that proxy.
+Run it as the host operator. It only reads metadata (owners, modes, sizes) and never opens secret files; if it reports that a path cannot be inspected, rerun it with `sudo` rather than loosening permissions. Stop on any `FAIL` line and fix it before migrating: missing or empty secret files, a path that cannot be inspected, secret files or the `secrets/` and connector directories with any group or other access, PostgreSQL password files not owned by UID 999 or the other secret files not owned by the web/worker user (UID 1000), a base URL that is not HTTPS (loopback HTTP only for test installations), an unsupported proxy header, or SSO settings without the `compose.sso.yaml` override and its secret. `WARN` lines need a conscious decision, for example a trusted proxy header that is only correct when every request passes through that proxy.
 
 ### 5. Stop application services, migrate and restart
 

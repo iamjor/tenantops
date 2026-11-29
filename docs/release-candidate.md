@@ -65,7 +65,7 @@ Compare a new scan against this list by location and rule; review anything else 
 
 ## Disposable installation check
 
-Run on a separate test host with Docker, never on a host that runs an installation: the images are tagged `tenantops-web:0.1.0` and `tenantops-worker:0.1.0` for every Compose project, so a build would replace the tags an existing installation uses. Use synthetic data only and keep the app on loopback; open it from your workstation through an SSH tunnel (`ssh -L 3091:127.0.0.1:3091 <test host>`), not a public port or tunnel service.
+Run on a separate test host with Docker, never on the production installation's host. Use a unique image tag (`TENANTOPS_IMAGE_TAG`), so the build cannot replace the `0.1.0` tags an installation on the same host may use. Use synthetic data only and keep the app on loopback; open it from your workstation through an SSH tunnel (`ssh -L 3091:127.0.0.1:3091 <test host>`), not a public port or tunnel service.
 
 ```bash
 git clone <candidate or source URL> ~/tenantops-rc-check
@@ -74,12 +74,13 @@ git rev-parse HEAD                              # record the tested commit
 cp .env.example .env
 sed -i -e 's|^APP_PORT=.*|APP_PORT=3091|' \
   -e 's|^APP_BASE_URL=.*|APP_BASE_URL=http://127.0.0.1:3091|' .env
-grep -E '^(APP_PORT|APP_BASE_URL)=' .env      # both must show the loopback values
+printf 'TENANTOPS_IMAGE_TAG=rc-check-%s\n' "$(date -u +%Y%m%d%H%M)" >> .env
+grep -E '^(APP_PORT|APP_BASE_URL|TENANTOPS_IMAGE_TAG)=' .env   # loopback values and the unique tag
 ```
 
 `.env.example` uses a reserved HTTPS hostname for `APP_BASE_URL`, so both values must change together; a mismatch breaks sign-in links and origin checks.
 
-Then follow [First installation](installation.md) steps 3 to 6 and 8 to 9 with `-p tenantops-rc-check` instead of `-p tenantops`, skipping step 7 (the HTTPS hostname). A restrictive umask on the test host is fine: the PostgreSQL service installs its init script with mode 0755 itself, and the secrets keep their owner-only modes. Check:
+Then follow [First installation](installation.md) steps 3 to 6 and 8 to 9 with `-p tenantops-rc-check` instead of `-p tenantops`, skipping step 7 (the HTTPS hostname), and use `tenantops-web:<your tag>` wherever the guide runs `tenantops-web:0.1.0` directly. A restrictive umask on the test host is fine: the PostgreSQL service installs its init script with mode 0755 itself, and the secrets keep their owner-only modes. Check:
 
 1. Both images build; `docker compose -p tenantops-rc-check ps` shows web, worker and PostgreSQL healthy; `curl -fsS http://127.0.0.1:3091/api/ready` returns ready.
 2. Migrations `0000` to `0005` applied on the fresh volume (migrator output), and the runtime role `tenantops_app` was created by initialization (no manual role or password changes).

@@ -2,17 +2,27 @@
 # Disposable restore drill for an existing TenantOps installation (see docs/backup-restore.md).
 #
 #   capture --source PROJECT --out NEW_DIR      run in the installation checkout; web and worker stopped
-#   restore --capture DIR --project NEW_PROJECT [--port PORT]
+#   restore --capture DIR --project NEW_PROJECT [--port PORT] [--image-tag TAG]
 #   verify  --capture DIR --project NEW_PROJECT
 #   cleanup --capture DIR --project NEW_PROJECT
 #
 # The drill never touches the source database, never starts web or worker in the drill project
 # (restored jobs, connector certificates and provider keys stay inert), uses new database
-# passwords, and removes only the project it created. Secret values are never printed.
+# passwords and a minimal .env, and removes only the project it created. Secret values are never
+# printed. Secret files keep mode 0600 and are owned by the container user that reads them:
+# APP_UID (web/worker image user, default 1000) and PG_UID (PostgreSQL, default 999). The operator
+# needs sudo for reading owner-only source secrets and for setting that ownership; nothing is ever
+# made readable by other users.
 set -euo pipefail
 umask 077
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+APP_UID="${APP_UID:-1000}"
+PG_UID="${PG_UID:-999}"
+[[ "$APP_UID" =~ ^[0-9]+$ && "$PG_UID" =~ ^[0-9]+$ ]] || { echo "restore-drill: invalid APP_UID or PG_UID" >&2; exit 1; }
+as_root() { sudo "$@"; }
+# install_secret SOURCE DEST UID: copy with mode 0600 and the given owner, without printing it.
+install_secret() { as_root install -m 600 -o "$3" -g "$3" "$1" "$2"; }
 die() { echo "restore-drill: $*" >&2; exit 1; }
 valid_project() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || die "not a valid Compose project name: $1"; }
 project_in_use() {
@@ -22,7 +32,7 @@ project_in_use() {
 
 cmd="${1:-}"
 [ -n "$cmd" ] && shift
-source_project="" out="" capture="" project="" port="3093"
+source_project="" out="" capture="" project="" port="3093" image_tag="0.1.0"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --source) source_project="${2:-}"; shift 2 ;;
@@ -30,6 +40,7 @@ while [ "$#" -gt 0 ]; do
     --capture) capture="${2:-}"; shift 2 ;;
     --project) project="${2:-}"; shift 2 ;;
     --port) port="${2:-}"; shift 2 ;;
+    --image-tag) image_tag="${2:-}"; shift 2 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -68,8 +79,10 @@ case "$cmd" in
       pg_dump -U tenantops_owner -d tenantops -Fc > "$out/tenantops.dump"
     docker compose -p "$source_project" exec -T tenantops-postgres pg_restore -l < "$out/tenantops.dump" > "$out/restore-list.txt"
     test -s "$out/tenantops.dump" && test -s "$out/restore-list.txt"
-    cp secrets/keyring.json "$out/keyring.json"
-    cp .env "$out/env"
+    # Owner-only source files (key ring owned by the app user) are read with sudo into
+    # operator-owned 0600 copies inside the 0700 capture directory.
+    install_secret secrets/keyring.json "$out/keyring.json" "$(id -u)"
+    install_secret .env "$out/env" "$(id -u)"
     chmod 600 "$out"/*
     echo "Capture written to $out. Start the installation again with:"
     echo "  docker compose -p \"$source_project\" up -d --no-build --wait --wait-timeout 120 tenantops-web tenantops-worker"
@@ -80,6 +93,11 @@ case "$cmd" in
       die "--capture must name a directory written by 'capture'"
     valid_project "$project"
     [[ "$port" =~ ^[0-9]{4,5}$ ]] || die "invalid port"
+    [[ "$image_tag" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || die "invalid image tag"
+    # The drill never builds: it uses an existing web image (the one the backup's release runs, or
+    # a uniquely tagged disposable build on a test host).
+    docker image inspect "tenantops-web:$image_tag" > /dev/null 2>&1 ||
+      die "image tenantops-web:$image_tag not found; build it first (on a test host use a unique TENANTOPS_IMAGE_TAG)"
     src="$(cat "$capture/source-project.txt")"
     [ "$project" != "$src" ] || die "the drill project must differ from the source project $src"
     ! project_in_use "$project" || die "project $project already has containers or volumes; choose a new name"
@@ -88,18 +106,27 @@ case "$cmd" in
     [ -z "$(ss -ltnH "sport = :$port" 2>/dev/null)" ] || die "port $port is in use"
     work="$capture/drill-$project"
     [ ! -e "$work" ] || die "$work already exists"
-    mkdir -p "$work/secrets/connector" "$work/docker/postgres"
+    mkdir -p "$work/secrets/connector" "$work/docker/postgres" "$work/staging"
     printf '%s\n' "$project" > "$work/.tenantops-drill"
     cp "$repo/docker/postgres/01-app-role.sh" "$work/docker/postgres/01-app-role.sh"
-    # New database credentials; the captured key ring is required to open encrypted values.
-    openssl rand -hex 32 > "$work/secrets/postgres_password"
-    openssl rand -hex 32 > "$work/secrets/app_db_password"
-    printf 'postgres://tenantops_app:%s@tenantops-postgres:5432/tenantops\n' "$(cat "$work/secrets/app_db_password")" > "$work/secrets/database_url"
-    printf 'postgres://tenantops_owner:%s@tenantops-postgres:5432/tenantops\n' "$(cat "$work/secrets/postgres_password")" > "$work/secrets/migration_database_url"
-    cp "$capture/keyring.json" "$work/secrets/keyring.json"
-    grep -v -E '^(APP_PORT|APP_BASE_URL|COMPOSE_FILE)=' "$capture/env" > "$work/.env"
-    printf 'APP_PORT=%s\nAPP_BASE_URL=http://127.0.0.1:%s\n' "$port" "$port" >> "$work/.env"
-    sudo chown 999:999 "$work/secrets/postgres_password" "$work/secrets/app_db_password"
+    # New database credentials, generated in an operator-only staging directory, then installed
+    # with mode 0600 for the container user that reads each file. The captured key ring is
+    # required to open encrypted values. No connector certificate is copied.
+    stage="$work/staging"
+    openssl rand -hex 32 > "$stage/postgres_password"
+    openssl rand -hex 32 > "$stage/app_db_password"
+    printf 'postgres://tenantops_app:%s@tenantops-postgres:5432/tenantops\n' "$(cat "$stage/app_db_password")" > "$stage/database_url"
+    printf 'postgres://tenantops_owner:%s@tenantops-postgres:5432/tenantops\n' "$(cat "$stage/postgres_password")" > "$stage/migration_database_url"
+    install_secret "$stage/postgres_password" "$work/secrets/postgres_password" "$PG_UID"
+    install_secret "$stage/app_db_password" "$work/secrets/app_db_password" "$PG_UID"
+    install_secret "$stage/database_url" "$work/secrets/database_url" "$APP_UID"
+    install_secret "$stage/migration_database_url" "$work/secrets/migration_database_url" "$APP_UID"
+    install_secret "$capture/keyring.json" "$work/secrets/keyring.json" "$APP_UID"
+    rm -rf "$stage"
+    # Minimal, inert configuration: loopback only, no trusted proxy, and none of the source's SSO,
+    # AI, automation or other integration settings (their credentials are not copied).
+    printf 'APP_PORT=%s\nAPP_BASE_URL=http://127.0.0.1:%s\nTRUST_PROXY_IP_HEADER=none\nLOG_LEVEL=info\nTENANTOPS_IMAGE_TAG=%s\n' \
+      "$port" "$port" "$image_tag" > "$work/.env"
     drill_compose up -d --no-build --wait --wait-timeout 120 tenantops-postgres
     drill_compose exec -T tenantops-postgres \
       pg_restore -U tenantops_owner -d tenantops --clean --if-exists --exit-on-error < "$capture/tenantops.dump"
@@ -112,29 +139,40 @@ case "$cmd" in
     work="$capture/drill-$project"
     cp "$capture/recovery-manifest.json" "$work/expected.json" && chmod 644 "$work/expected.json"
     status=0
-    drill_compose run --rm --no-deps -T -v "$work/expected.json:/tmp/expected.json:ro" tenantops-web \
-      node dist/cli.mjs verify-restore --expect /tmp/expected.json || status=1
+    verify_restore() {
+      drill_compose run --rm --no-deps -T -v "$work/expected.json:/tmp/expected.json:ro" tenantops-web \
+        node dist/cli.mjs verify-restore --expect /tmp/expected.json
+    }
+    verify_restore || { echo "FAIL restored data does not match the capture"; status=1; }
     read -r -p "Email of a local account with MFA in the restored data: " mfa_email
     read -r -s -p "Current authenticator code for that account: " mfa_code; echo
     printf '%s\n' "$mfa_code" | drill_compose run --rm --no-deps -T tenantops-web \
       node dist/cli.mjs check-mfa --email "$mfa_email" || status=1
-    # Fail-closed check with a synthetic wrong key ring: nothing may open, nothing may change.
+    # Fail-closed check with a synthetic wrong key ring. Only exit status 0 together with the exact
+    # result line counts; Docker, configuration, key-file or database errors, a missing result, no
+    # encrypted values or values that open are all failures.
     printf '{"active":"1","keys":{"1":"%s"}}\n' "$(openssl rand -base64 32)" > "$work/wrong-keyring.json"
     chmod 644 "$work/wrong-keyring.json"
-    if drill_compose run --rm --no-deps -T -v "$work/wrong-keyring.json:/tmp/wrong.json:ro" \
-      -e TENANTOPS_ROOT_KEY_FILE=/tmp/wrong.json tenantops-web \
-      node dist/cli.mjs recovery-manifest --out - > /dev/null; then
-      echo "FAIL encrypted values opened with a wrong key ring"; status=1
+    wrong_status=0
+    wrong_out="$(drill_compose run --rm --no-deps -T -v "$work/wrong-keyring.json:/tmp/wrong.json:ro" \
+      -v "$work/expected.json:/tmp/expected.json:ro" -e TENANTOPS_ROOT_KEY_FILE=/tmp/wrong.json tenantops-web \
+      node dist/cli.mjs check-wrong-key --expect /tmp/expected.json)" || wrong_status=$?
+    if [ "$wrong_status" -eq 0 ] && printf '%s\n' "$wrong_out" | grep -qx 'WRONG_KEY_RESULT=fail-closed'; then
+      echo "OK wrong key ring: the restored values exist and none opens"
     else
-      echo "OK wrong key ring: encrypted values do not open"
+      echo "FAIL wrong key ring check (exit $wrong_status): $(printf '%s' "$wrong_out" | grep -m1 '^WRONG_KEY_RESULT=' || echo 'no result')"
+      status=1
     fi
+    # The checks must not have changed anything: compare again with the matching key ring.
+    verify_restore > /dev/null || { echo "FAIL data or ciphertext changed during verification"; status=1; }
+    rm -f "$work/wrong-keyring.json"
     [ "$status" -eq 0 ] && echo "Restore drill verified." || { echo "Restore drill NOT verified."; exit 1; }
     ;;
 
   cleanup)
     check_drill_dir
     drill_compose down -v
-    sudo rm -rf "$capture/drill-$project"
+    as_root rm -rf "$capture/drill-$project"
     echo "Removed drill project $project and its directory. The capture in $capture is kept."
     ;;
 

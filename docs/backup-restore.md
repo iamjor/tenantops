@@ -2,12 +2,12 @@
 
 Status (29 November 2026): **restore verification is automated against synthetic data; the Docker restore drill has not been executed on an installation.** Protected dumps and dump-index checks were confirmed by the owner earlier. Listing a dump with `pg_restore -l` is not a restore test.
 
-| Evidence                                   | Scope                                                                                                                                                                                                                                                                                                                                                                                             | Status                                                                    |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `tests/integration/recovery-drill.test.ts` | Populated synthetic database copied into an independent database; row counts, schema, organization images, encrypted values, runtime-role privileges, MFA sign-in, scope holds, lease recovery, no resubmission of a submitted change, wrong key ring fails closed. The test database has no `pg_dump`, so the copy uses `CREATE DATABASE ... TEMPLATE`; dump and restore fidelity is not covered | Passing                                                                   |
-| `tests/integration/schema-upgrade.test.ts` | Populated database at the previous schema (derived from the migration journal) upgraded to the current one; rows, encrypted values and application reads preserved                                                                                                                                                                                                                                | Passing                                                                   |
-| `tests/integration/key-rotation.test.ts`   | Every encrypted column survives `rekey` followed by removal of the old key                                                                                                                                                                                                                                                                                                                        | Passing                                                                   |
-| `scripts/ops/restore-drill.sh` (Docker)    | Real `pg_dump`/`pg_restore` into a disposable Compose project with new database credentials                                                                                                                                                                                                                                                                                                       | Not executed; safety refusals tested with a stub (`restore-drill-script`) |
+| Evidence                                                                  | Scope                                                                                                                                                                                                                                                                                                                                                                                             | Status                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tests/integration/recovery-drill.test.ts`                                | Populated synthetic database copied into an independent database; row counts, schema, organization images, encrypted values, runtime-role privileges, MFA sign-in, scope holds, lease recovery, no resubmission of a submitted change, wrong key ring fails closed. The test database has no `pg_dump`, so the copy uses `CREATE DATABASE ... TEMPLATE`; dump and restore fidelity is not covered | Passing                                                                                                                                                                                                                                    |
+| `tests/integration/schema-upgrade.test.ts`                                | Populated database at the previous schema (derived from the migration journal) upgraded to the current one; rows, encrypted values and application reads preserved                                                                                                                                                                                                                                | Passing                                                                                                                                                                                                                                    |
+| `tests/integration/key-rotation.test.ts`, `key-rotation-protocol.test.ts` | Every encrypted column survives `rekey` and retirement of the old key; key changes refuse while a writer with a cached key ring is connected; a stale writer's values block retirement until a quiet rekey; a missing older key is merged from a backup ring without replacing newer keys; exit statuses checked through the real CLI                                                             | Passing                                                                                                                                                                                                                                    |
+| `scripts/ops/restore-drill.sh` (Docker)                                   | Real `pg_dump`/`pg_restore` into a disposable Compose project with new database credentials                                                                                                                                                                                                                                                                                                       | Not executed. Script paths tested with stub `docker` and `sudo` (`restore-drill-script`, `restore-drill-verify`): refusals, secret ownership and modes, minimal `.env`, image check, verification success and every wrong-key failure mode |
 
 ## What to back up
 
@@ -35,7 +35,9 @@ docker compose -p "${tenantops_project:?}" exec -T tenantops-web node dist/cli.m
 
 ## Restore drill (disposable, Docker)
 
-Run on the installation host during a maintenance window. The drill never touches the source database, never starts web or worker in the drill project (restored jobs, provider keys and connector certificates stay inert; no certificate is copied), generates new database passwords, and removes only the project it created. It uses the images already on the host (`--no-build`), so it does not replace the installation's image tags. No global prune.
+Run on the installation host during a maintenance window. The drill never touches the source database, never starts web or worker in the drill project (restored jobs, provider keys and connector certificates stay inert; no certificate is copied), generates new database passwords, writes a minimal `.env` (loopback address, no trusted proxy, none of the source's SSO, AI or automation settings) and removes only the project it created. It never builds: it uses an existing web image, by default the installation's (`--image-tag` selects a uniquely tagged disposable build on a test host). No global prune.
+
+Permissions: run as the host operator with sudo. Source secrets are owned by the container users and are copied with sudo into operator-owned 0600 files inside the 0700 capture directory. In the drill, generated database URLs and the key ring are installed for the web/worker user (`APP_UID`, default 1000) and the PostgreSQL password files for `PG_UID` (default 999), all mode 0600. Set `APP_UID` and `PG_UID` if the images run as other users. Nothing is made readable by group or others.
 
 ```bash
 cd ~/tenantops
@@ -52,12 +54,14 @@ scripts/ops/restore-drill.sh cleanup --capture <capture dir> --project tenantops
 
 Expected results and stops:
 
-| Step    | Expected                                                                                                         | Stop when                                                                                           |
-| ------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| capture | Manifest, dump, index listing, key ring and `.env` copy in a new mode-700 directory                              | Web or worker still running; the directory exists; the manifest reports unreadable encrypted values |
-| restore | PostgreSQL healthy in the drill project; `pg_restore` without errors; migrator reports applied                   | The drill project or port equals the source or is already in use; any restore or migration error    |
-| verify  | `Restore verified.` from `verify-restore`; `OK second factor` for an enrolled local account; `OK wrong key ring` | Any `MISMATCH` or `FAIL` line                                                                       |
-| cleanup | Drill containers and volume removed; the capture directory is kept                                               | The drill directory marker does not name the project                                                |
+| Step    | Expected                                                                                                                                                                                                              | Stop when                                                                                           |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| capture | Manifest, dump, index listing, key ring and `.env` copy in a new mode-700 directory                                                                                                                                   | Web or worker still running; the directory exists; the manifest reports unreadable encrypted values |
+| restore | PostgreSQL healthy in the drill project; `pg_restore` without errors; migrator reports applied                                                                                                                        | The drill project or port equals the source or is already in use; any restore or migration error    |
+| verify  | `Restore verified.` from `verify-restore` (row counts, schema, images, ciphertext digests, privileges); `OK second factor` for an enrolled local account; `OK wrong key ring`; a second `verify-restore` still passes | Any `MISMATCH` or `FAIL` line; `Restore drill NOT verified.`                                        |
+| cleanup | Drill containers and volume removed; the capture directory is kept                                                                                                                                                    | The drill directory marker does not name the project                                                |
+
+The wrong-key step runs `check-wrong-key` with a synthetic key ring and passes only on exit status 0 together with the exact line `WRONG_KEY_RESULT=fail-closed`, which requires the database to hold the backed-up data (same row counts and ciphertext digests), at least one encrypted value, and no value that opens. A Docker or configuration error, a missing key file, a database error, no result, no encrypted values or any value that opens fails the drill.
 
 `check-mfa` reads one authenticator code from standard input, opens the restored seed and validates the code without creating a session or changing the database. Keep the capture as a recovery point or delete it like any other protected backup.
 
@@ -74,4 +78,50 @@ Jobs that were `running` at backup time keep their lease until it expires, then 
 
 ## Key rotation
 
-`node dist/cli.mjs generate-key --file <keyring>` adds and activates a new key. `node dist/cli.mjs rekey` re-encrypts every value in every encrypted column and reports per column how many values remain under another key and how many do not open. `rekey --check` only counts. Remove an old key only after `rekey` reports 0 remaining and 0 unreadable and a backup with the new key ring has been verified.
+Web and worker load the key ring once when they start and keep it. A running process does not see a key added later and keeps encrypting with the key that was active at its start. Rotation therefore happens in a maintenance window with web and worker stopped, in fresh one-shot processes, and the services start again with the new key ring. `rekey` and `retire-key` refuse while any other application session (web, worker or another non-CLI process) is connected to the database. There is no hot reload.
+
+Exit status of `rekey`, `rekey --check`, `retire-key` and `merge-key`: 0 healthy or done; 2 values remain under another key, values do not open, or the change was refused; 3 web or worker sessions are still connected. `rekey --check` prints one summary line, `REKEY_CHECK remaining=N unreadable=N writers=N`.
+
+Add a key and re-encrypt (`tenantops_project` selected as in [step 0](deployment.md#0-select-the-installations-compose-project)):
+
+```bash
+cd ~/tenantops
+# 1. Protected backup of database and key ring first (deployment.md, step 2).
+# 2. Stop every writer.
+docker compose -p "${tenantops_project:?}" stop tenantops-web tenantops-worker
+# 3. Add and activate a new key in the key-ring file (one-shot container, no network).
+docker run --rm --network none --user 0 --mount "type=bind,src=$PWD/secrets,dst=/out" \
+  tenantops-web:0.1.0 node dist/cli.mjs generate-key --file /out/keyring.json
+# 4. Re-encrypt in a fresh process that loads the new key ring, then confirm at the quiet point.
+docker compose -p "${tenantops_project:?}" run --rm --no-deps tenantops-web node dist/cli.mjs rekey
+docker compose -p "${tenantops_project:?}" run --rm --no-deps tenantops-web node dist/cli.mjs rekey --check --require-quiet
+# 5. Start the services with the new key ring.
+docker compose -p "${tenantops_project:?}" up -d --no-build --wait --wait-timeout 120 tenantops-web tenantops-worker
+```
+
+Expected: step 4 reports `REKEY remaining=0 unreadable=0` and `REKEY_CHECK remaining=0 unreadable=0 writers=0` with exit status 0. Stop on exit status 3 (a writer is still connected: stop it, do not continue), and on exit status 2 (keep every key; find out which values do not open before going further). Back up the new key ring.
+
+Retire the old key later, in another window, after a verified backup with the new key ring:
+
+```bash
+docker compose -p "${tenantops_project:?}" stop tenantops-web tenantops-worker
+docker compose -p "${tenantops_project:?}" run --rm --no-deps tenantops-web node dist/cli.mjs rekey --check --require-quiet
+docker compose -p "${tenantops_project:?}" run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_OVERRIDE \
+  -v "$PWD/secrets:/out" tenantops-web \
+  node dist/cli.mjs retire-key --file /out/keyring.json --id <old key id>
+docker compose -p "${tenantops_project:?}" up -d --no-build --wait --wait-timeout 120 tenantops-web tenantops-worker
+```
+
+The key-file commands run as root inside a one-shot container so they can replace the owner-only key ring (the web service drops all capabilities, so `retire-key` adds back only `CHOWN` and `DAC_OVERRIDE` for that one run); the replaced file keeps its owner (the application user) and mode 0600, and the commands print key ids only. `retire-key` removes the key only if it is not active, no stored value references it, every value opens without it and no other application session is connected; otherwise it changes nothing and exits 2 or 3.
+
+### Values that do not open
+
+`rekey --check` exits 2 with `unreadable` above 0 when stored values use a key that is not in the mounted key ring, for example after an old key was removed too early (releases before the rotation fix re-encrypted only TOTP seeds and AI provider keys). The data is not lost while the missing key exists in a protected backup of an earlier key ring. Do not replace the current key ring with the backup: that would drop newer keys. Merge the missing keys instead, with writers stopped:
+
+```bash
+docker run --rm --network none --user 0 --mount "type=bind,src=$PWD/secrets,dst=/out" \
+  --mount "type=bind,src=<backup directory>,dst=/backup,readonly" \
+  tenantops-web:0.1.0 node dist/cli.mjs merge-key --from /backup/keyring.json --into /out/keyring.json
+```
+
+`merge-key` adds only key ids that are missing, keeps the active key and every current key, prints key ids only, and refuses without writing anything if a key id exists in both rings with different bytes (exit 2: investigate which ring is genuine; never pick one by guess). Then run `rekey` and `rekey --check --require-quiet` as above. Values are lost only if the key that encrypted them exists in no key ring and no backup.

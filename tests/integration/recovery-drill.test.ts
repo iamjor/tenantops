@@ -18,6 +18,7 @@ import { runJobsInline } from "../../src/server/jobs/inline";
 import { DomainError } from "../../src/server/errors";
 import {
   checkRestoredMfa,
+  checkWrongKey,
   compareManifests,
   probeRuntimePrivileges,
   recoveryManifest,
@@ -145,6 +146,9 @@ describe("restore drill (synthetic, embedded PostgreSQL)", () => {
         expect(probes.filter((p) => !p.ok)).toEqual([]);
         expect(probes.length).toBeGreaterThanOrEqual(8);
 
+        // The wrong-key check must not pass when values open (here: the matching ring).
+        expect((await checkWrongKey(expected)).result).toBe("opened");
+
         // Read-only drill check of the restored seed: no session, replay step unchanged.
         expect(await checkRestoredMfa(admin.user.email, code(totpSecret))).toBe("accepted");
         expect(await checkRestoredMfa(admin.user.email, code(totpSecret, 10))).toBe("rejected");
@@ -207,6 +211,23 @@ describe("restore drill (synthetic, embedded PostgreSQL)", () => {
         expect(stillEnrolled!.totpSecretEnc).toBe(before[0]!.totpSecretEnc);
         expect(stillEnrolled!.mfaEnabledAt).toEqual(before[0]!.mfaEnabledAt);
         expect(await checkRestoredMfa(admin.user.email, code(totpSecret, 1))).toBe("unreadable");
+        // Structured fail-closed result only with the expected data present and nothing opening.
+        // The manifest describes the database as it is now: the test steps above wrote sessions,
+        // jobs and audit rows, which the real drill's read-only checks never do.
+        const current = await recoveryManifest();
+        expect(await checkWrongKey(current)).toEqual({ result: "fail-closed" });
+        // The manifest taken before those writes no longer describes the data: not a pass.
+        expect((await checkWrongKey(expected)).result).toBe("inconclusive");
+        const otherData = {
+          ...current,
+          tables: { ...current.tables, tasks: (current.tables.tasks ?? 0) + 1 },
+        };
+        expect((await checkWrongKey(otherData)).result).toBe("inconclusive");
+        const otherCiphertext = {
+          ...current,
+          envelopeDigests: { ...current.envelopeDigests, assistant_memory: "0".repeat(64) },
+        };
+        expect((await checkWrongKey(otherCiphertext)).result).toBe("inconclusive");
         const wrongView = await recoveryManifest();
         for (const e of Object.values(wrongView.envelopes)) expect(e.readable).toBe(0);
         const diffs = compareManifests(expected, wrongView);

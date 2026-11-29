@@ -40,7 +40,7 @@ services:
     logging: *logging
 
   tenantops-web:
-    image: tenantops-web:0.1.0
+    image: tenantops-web:${TENANTOPS_IMAGE_TAG:-0.1.0}
     build: { context: ., target: web }
     restart: unless-stopped
     depends_on:
@@ -65,7 +65,7 @@ services:
   # One-shot schema migration with the owner credential (not given to the long-running services).
   # docker compose --profile tools run --rm tenantops-migrate
   tenantops-migrate:
-    image: tenantops-web:0.1.0
+    image: tenantops-web:${TENANTOPS_IMAGE_TAG:-0.1.0}
     profiles: [tools]
     depends_on:
       tenantops-postgres: { condition: service_healthy }
@@ -78,7 +78,7 @@ services:
     logging: *logging
 
   tenantops-worker:
-    image: tenantops-worker:0.1.0
+    image: tenantops-worker:${TENANTOPS_IMAGE_TAG:-0.1.0}
     build: { context: ., target: worker }
     restart: unless-stopped
     depends_on:

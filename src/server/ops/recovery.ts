@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../db/client";
 import { config } from "../config";
 import { loadKeyRing } from "../crypto/keyring";
-import { scanEnvelopes, type EnvelopeStats } from "../crypto/envelopes";
+import { ENVELOPE_COLUMNS, envelopeRows, scanEnvelopes, type EnvelopeStats } from "../crypto/envelopes";
 
 /**
  * Restore verification. A manifest records what a recovery point must contain without any secret
@@ -22,12 +22,25 @@ export type RecoveryManifest = {
   reservationsByState: Record<string, number>;
   branding: Record<string, string>;
   envelopes: Record<string, EnvelopeStats>;
+  /** SHA-256 over every stored ciphertext with its row id, per column: detects any change. */
+  envelopeDigests: Record<string, string>;
 };
 
 /** Tables that change while an installation is idle (sign-in state, rate limits); counted, not compared. */
 export const VOLATILE_TABLES = ["sessions", "rate_limit_buckets", "oidc_transactions"] as const;
 
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
+
+/** Digest of the stored ciphertexts per encrypted column; needs no key ring. */
+export async function envelopeDigests(): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const c of ENVELOPE_COLUMNS) {
+    const h = createHash("sha256");
+    for (const r of await envelopeRows(c)) h.update(`${r.id}:${r.value}\n`);
+    out[c.name] = h.digest("hex");
+  }
+  return out;
+}
 
 export async function recoveryManifest(): Promise<RecoveryManifest> {
   const tables = await db().execute<{ table_name: string }>(
@@ -66,6 +79,7 @@ export async function recoveryManifest(): Promise<RecoveryManifest> {
     ),
     branding: Object.fromEntries(branding.map((b) => [b.kind, b.sha])),
     envelopes: await scanEnvelopes(loadKeyRing()),
+    envelopeDigests: await envelopeDigests(),
   };
 }
 
@@ -89,6 +103,9 @@ export function compareManifests(expected: RecoveryManifest, actual: RecoveryMan
   same("jobs in state", expected.jobsByState, actual.jobsByState);
   same("reservations in state", expected.reservationsByState, actual.reservationsByState);
   same("organization image", expected.branding, actual.branding);
+  for (const [name, d] of Object.entries(expected.envelopeDigests ?? {}))
+    if (actual.envelopeDigests?.[name] !== d)
+      out.push(`encrypted ${name}: stored ciphertext differs from the backup`);
   for (const [name, e] of Object.entries(expected.envelopes)) {
     const a = actual.envelopes[name];
     if (!a || a.total !== e.total)
@@ -193,4 +210,29 @@ export async function checkRestoredMfa(
     return "unreadable";
   }
   return verifyTotp(secret, code, user.totp_last_step ?? null) === null ? "rejected" : "accepted";
+}
+
+/**
+ * Fail-closed check for restore drills, run with a deliberately wrong key ring. It passes only if
+ * the database is reachable and holds the backed-up data (same row counts and ciphertext digests),
+ * at least one encrypted value exists, and none of them opens. Any other outcome is inconclusive
+ * or a failure; errors such as a missing key file throw before a result is produced.
+ */
+export async function checkWrongKey(
+  expected: RecoveryManifest,
+): Promise<{ result: "fail-closed" | "opened" | "inconclusive"; reason?: string }> {
+  const actual = await recoveryManifest();
+  const differences = compareManifests(expected, actual).filter(
+    (d) => !d.includes("do not open with this key ring"),
+  );
+  if (differences.length > 0)
+    return { result: "inconclusive", reason: "restored data differs from the backup" };
+  const totals = Object.values(actual.envelopes).reduce(
+    (a, e) => ({ total: a.total + e.total, readable: a.readable + e.readable }),
+    { total: 0, readable: 0 },
+  );
+  if (totals.total === 0) return { result: "inconclusive", reason: "no encrypted values to check" };
+  if (totals.readable > 0)
+    return { result: "opened", reason: `${totals.readable} values opened with the wrong key ring` };
+  return { result: "fail-closed" };
 }
