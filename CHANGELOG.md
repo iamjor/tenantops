@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Production hardening and verified recovery:
+
+- Key rotation: `rekey` now re-encrypts every encrypted column (assistant memories, automation connection secrets, pending TOTP seeds and OIDC verifiers were left under the old key before) and reports what remains under another key and what does not open; `rekey --check` only counts. Removing an old key after an earlier rotation could make those values unreadable; check with `rekey --check`.
+- Restore verification: `recovery-manifest`, `verify-restore` and `check-mfa` CLI commands, and `scripts/ops/restore-drill.sh` for a disposable Docker drill (new database credentials, worker never started, source untouched). Automated drill, populated upgrade and rotation tests on synthetic data.
+- Deployment checks: `scripts/ops/preflight.sh` (secret files, ownership and modes, base URL, proxy header, SSO consistency; never prints values) and `check-deployment` (runtime-role privilege probes, key-ring readability), both part of the update procedure.
+- Regression tests for session expiry, revocation on disable, invitation expiry, reuse and revocation, and spoofed proxy headers.
+- Documentation: production profile for monitoring and read-only collection with per-area readiness; rollback distinguishes application-only rollback from a database restore; limitations and security model updated to the current evidence.
+- The knowledge center lists the release workflow page, which was missing from the documentation manifest (the documentation test failed).
+
 ## 0.1.0 - unreleased
 
 Owner validation follow-up:

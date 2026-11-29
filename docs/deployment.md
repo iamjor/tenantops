@@ -202,6 +202,14 @@ Capture IDs from the running containers before building. Unique rollback tags av
 
 Both builds must succeed. If the branch has advanced beyond the requested commit, stop and review the newer handoff before building; do not reset automatically. Apply any explicitly required configuration changes before the next step. Preserve existing secrets and the keyring.
 
+Then run the host preflight from the updated checkout (available from the release that adds `scripts/ops/preflight.sh`). It reads only file metadata and `.env` settings and never prints secret values:
+
+```bash
+scripts/ops/preflight.sh
+```
+
+Stop on any `FAIL` line and fix it before migrating: missing or empty secret files, files readable by other users, PostgreSQL password files not owned by UID 999 or the other secret files not owned by the web/worker user (UID 1000), a base URL that is not HTTPS (loopback HTTP only for test installations), an unsupported proxy header, or SSO settings without the `compose.sso.yaml` override and its secret. `WARN` lines need a conscious decision, for example a trusted proxy header that is only correct when every request passes through that proxy.
+
 ### 5. Stop application services, migrate and restart
 
 Recheck that no job is running. This creates a short outage. Stop both application services so old web/worker code cannot access the database during migration. PostgreSQL stays running.
@@ -236,6 +244,14 @@ Expected response:
 
 Web, worker and PostgreSQL should be healthy. This loopback URL applies to the host-tunnel topology on port 3080. Use the configured port or approved HTTPS endpoint for another topology.
 
+Then check the database grants and the key ring from inside the new web container (read-only: privilege probes run in rolled-back transactions; encrypted values are only counted):
+
+```bash
+docker compose -p "${tenantops_project:?}" exec -T tenantops-web node dist/cli.mjs check-deployment
+```
+
+Expected: every line `OK` and `Deployment checks passed.` A `FAIL` for a privilege probe means the runtime role can change the schema or audit history: stop and rerun the migrator, which reapplies the grants. A `FAIL` for encrypted values means the mounted key ring does not match the database: stop, restore the matching key ring from the backup, and do not re-enroll users or re-enter keys.
+
 Open the normal HTTPS address, sign in, and verify MFA or Entra SSO as configured. Check saved workspaces, settings, branding and earlier records. Readiness confirms service prerequisites; it does not prove Microsoft integration results.
 
 ### 7. Validate the changed feature
@@ -261,7 +277,7 @@ test -s "$tenantops_backup_dir/baseline-commit.txt"
 read -r -p "Compose project name of this installation: " tenantops_project
 ```
 
-Review migration compatibility before rollback. Additive schema changes in 0003-0005 do not by themselves require restoring the database if the previous application is compatible. A database restore discards changes after the backup; it is a separate recovery decision.
+Review migration compatibility before rollback. Additive schema changes in 0003-0005 do not by themselves require restoring the database if the previous application is compatible. A database restore discards changes after the backup; it is a separate recovery decision that needs the dump, key ring and `.env` of the same backup directory (see [Backup and restore](backup-restore.md#rollback-after-an-update)).
 
 For an image rollback with a compatible database, restore baseline source/Compose files and images together. The clean checkout is detached so branch history remains intact:
 

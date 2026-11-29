@@ -23,10 +23,14 @@ const HELP = `TenantOps CLI
   reset-link --email E                        print a single-use password reset link (local accounts)
   reset-mfa --email E                         clear a lost second factor (audited, ends sessions)
   generate-key --file PATH                    create a key ring, or add a new active key to it
-  rekey                                       re-encrypt stored secrets with the active key
+  rekey [--check]                             re-encrypt stored secrets with the active key (--check: count only)
   create-workspace --name N --mode demo|live  create a workspace
   load-demo --workspace ID                    load synthetic demo inventory into a demo workspace
-  check-config                                validate configuration without starting services`;
+  check-config                                validate configuration without starting services
+  recovery-manifest --out PATH                record row counts, schema and key-ring readability for a backup
+  verify-restore --expect PATH                compare a restored database with its manifest, probe privileges
+  check-mfa --email E                         check one TOTP code (from stdin) against a restored seed, read-only
+  check-deployment                            probe runtime database privileges and key-ring readability, read-only`;
 
 async function main() {
   const cmd = process.argv[2];
@@ -82,9 +86,96 @@ async function main() {
         return;
       }
       case "rekey": {
-        const { rekeyAll } = await import("../server/crypto/rekey");
-        const n = await rekeyAll();
-        console.log(`Re-encrypted ${n} values with the active key.`);
+        const { rekeyAll, rekeyCheck } = await import("../server/crypto/rekey");
+        if (process.argv.includes("--check")) {
+          // Read-only: counts per encrypted column, no value is changed or printed.
+          const r = await rekeyCheck();
+          console.log(`Active key: ${r.activeKey}`);
+          for (const [name, c] of Object.entries(r.columns))
+            console.log(
+              `${name}: ${c.total} values, ${c.active} under the active key, ${c.total - c.readable} unreadable`,
+            );
+          return;
+        }
+        const r = await rekeyAll();
+        for (const [name, c] of Object.entries(r.columns))
+          console.log(
+            `${name}: re-encrypted ${c.reencrypted}, ${c.total - c.active} still under another key, ${c.total - c.readable} unreadable`,
+          );
+        console.log(
+          `Re-encrypted ${r.reencrypted} values. Remaining under other keys: ${r.remaining}. Unreadable: ${r.unreadable}.`,
+        );
+        if (r.remaining > 0 || r.unreadable > 0) {
+          console.log("Keep every old key in the key ring until both counts are 0.");
+          process.exitCode = 1;
+        } else console.log("No value uses an older key. An old key may be removed after a verified backup.");
+        return;
+      }
+      case "recovery-manifest": {
+        // No secret or row content: counts, hashes and readability only. Stored with the backup.
+        // "--out -" prints the manifest to stdout (for capture from a container); the summary goes to stderr.
+        const out = need("out");
+        if (out !== "-" && existsSync(out)) throw new Error(`${out} already exists; choose a new file`);
+        const { recoveryManifest } = await import("../server/ops/recovery");
+        const m = await recoveryManifest();
+        if (out === "-") process.stdout.write(JSON.stringify(m, null, 2) + "\n");
+        else writeFileSync(out, JSON.stringify(m, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+        const unreadable = Object.values(m.envelopes).reduce((n, e) => n + e.total - e.readable, 0);
+        console.error(
+          `Manifest: ${Object.keys(m.tables).length} tables, ${unreadable} encrypted values unreadable with this key ring.`,
+        );
+        if (unreadable > 0) process.exitCode = 1;
+        return;
+      }
+      case "verify-restore": {
+        const { recoveryManifest, compareManifests, probeRuntimePrivileges } =
+          await import("../server/ops/recovery");
+        const expected = JSON.parse(readFileSync(need("expect"), "utf8"));
+        const diffs = compareManifests(expected, await recoveryManifest());
+        const probes = await probeRuntimePrivileges();
+        for (const d of diffs) console.log(`MISMATCH ${d}`);
+        for (const p of probes)
+          console.log(`${p.ok ? "OK" : "FAIL"} ${p.probe}: expected ${p.expected}, got ${p.outcome}`);
+        const failed = diffs.length + probes.filter((p) => !p.ok).length;
+        console.log(failed === 0 ? "Restore verified." : `Restore NOT verified: ${failed} problem(s).`);
+        if (failed > 0) process.exitCode = 1;
+        return;
+      }
+      case "check-deployment": {
+        // Read-only: privilege probes run in rolled-back transactions; envelopes are counted only.
+        const { probeRuntimePrivileges } = await import("../server/ops/recovery");
+        const { scanEnvelopes } = await import("../server/crypto/envelopes");
+        const { loadKeyRing } = await import("../server/crypto/keyring");
+        let failed = 0;
+        for (const p of await probeRuntimePrivileges()) {
+          console.log(`${p.ok ? "OK" : "FAIL"} ${p.probe}: expected ${p.expected}, got ${p.outcome}`);
+          if (!p.ok) failed++;
+        }
+        for (const [name, e] of Object.entries(await scanEnvelopes(loadKeyRing()))) {
+          const bad = e.total - e.readable;
+          console.log(
+            `${bad === 0 ? "OK" : "FAIL"} ${name}: ${e.readable} of ${e.total} encrypted values open with the key ring`,
+          );
+          if (bad) failed++;
+        }
+        console.log(failed === 0 ? "Deployment checks passed." : `Deployment checks failed: ${failed}.`);
+        if (failed) process.exitCode = 1;
+        return;
+      }
+      case "check-mfa": {
+        // The code comes from stdin so it never appears in the process list or shell history.
+        const code = readFileSync(0, "utf8").split("\n")[0]!.trim();
+        const { checkRestoredMfa } = await import("../server/ops/recovery");
+        const r = await checkRestoredMfa(need("email"), code);
+        const text = {
+          accepted: "OK second factor: the restored seed opens and the code is valid.",
+          rejected:
+            "FAIL second factor: the seed opens but the code is not valid (check the code and the clock).",
+          unreadable: "FAIL second factor: the seed does not open with this key ring (nothing was changed).",
+          not_enrolled: "FAIL second factor: no local account with an enrolled authenticator has this email.",
+        }[r];
+        console.log(text);
+        if (r !== "accepted") process.exitCode = 1;
         return;
       }
       case "create-workspace": {

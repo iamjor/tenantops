@@ -243,6 +243,12 @@ export const DOC_SECTIONS: DocSection[] = [
         "Clean-history export from a committed tree, candidate-only adaptations and release gates.",
         "admin",
       ),
+      p(
+        "release-workflow",
+        "Release workflow",
+        "Porting reviewed changes to this repository, scans and releases.",
+        "admin",
+      ),
     ],
   },
   {
