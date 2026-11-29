@@ -1,0 +1,12 @@
+{
+  "contract": "tenantops.automation.v1",
+  "runId": "00000000-0000-4000-8000-0000000000a1",
+  "status": "completed",
+  "result": {
+    "summary": "Two follow-ups proposed.",
+    "tasks": [
+      { "title": "Review synthetic guest access", "priority": "high" },
+      { "title": "Check synthetic license headroom", "notes": "From the weekly summary" }
+    ]
+  }
+}

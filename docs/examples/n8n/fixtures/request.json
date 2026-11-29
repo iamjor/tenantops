@@ -1,0 +1,13 @@
+{
+  "contract": "tenantops.automation.v1",
+  "runId": "00000000-0000-4000-8000-0000000000a1",
+  "correlationId": "00000000-0000-4000-8000-0000000000c1",
+  "binding": { "name": "Weekly findings summary", "kind": "findings_summary" },
+  "trigger": "manual",
+  "test": false,
+  "input": { "period": "week" },
+  "context": [
+    { "kind": "license_headroom_low", "severity": "high", "subject": "Sku-1a2b3c", "status": "open" },
+    { "kind": "stale_guest", "severity": "medium", "subject": "User-4d5e6f", "status": "open" }
+  ]
+}

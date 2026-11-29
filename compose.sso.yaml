@@ -1,0 +1,13 @@
+# Optional override for Microsoft Entra sign-in (docs/connector-setup.md, section 4).
+# Usage: docker compose -f compose.yaml -f compose.sso.yaml up -d
+#   or set COMPOSE_FILE=compose.yaml:compose.sso.yaml in .env so every command includes it.
+# Requires ./secrets/entra_sso_client_secret (git-ignored, readable by the web container user) and
+# ENTRA_SSO_TENANT_ID / ENTRA_SSO_CLIENT_ID in .env. Without this override the web service has no
+# client secret, so leave those IDs empty and local sign-in keeps working.
+services:
+  tenantops-web:
+    environment:
+      ENTRA_SSO_CLIENT_SECRET_FILE: /run/secrets/tenantops_entra_sso_client_secret
+    secrets: [tenantops_database_url, tenantops_keyring, tenantops_entra_sso_client_secret]
+secrets:
+  tenantops_entra_sso_client_secret: { file: ./secrets/entra_sso_client_secret }

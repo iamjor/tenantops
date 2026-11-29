@@ -1,0 +1,12 @@
+node_modules
+.next
+dist
+migrations/meta
+package-lock.json
+coverage
+test-results
+playwright-report
+.data
+# Generated files
+docs/permission-matrix.md
+AGENTS.md

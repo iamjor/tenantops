@@ -1,0 +1,125 @@
+# TenantOps on one host: web, worker, postgres. Unique names; no host networking, no Docker socket.
+# Secrets are files under ./secrets (git-ignored). See docs/deployment.md.
+# Optional Entra sign-in: add compose.sso.yaml (docs/connector-setup.md, section 4).
+name: tenantops
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  tenantops-postgres:
+    image: postgres:18.6-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tenantops
+      POSTGRES_USER: tenantops_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/tenantops_postgres_password
+    secrets: [tenantops_postgres_password, tenantops_app_db_password]
+    volumes:
+      - tenantops-pgdata:/var/lib/postgresql
+      - ./docker/postgres/01-app-role.sh:/tenantops-init/01-app-role.sh:ro
+    # The init script is copied with mode 0755 by the container's root user before the official
+    # entrypoint drops to the postgres user, so a checkout made under a restrictive umask (script
+    # mode 0700, owned by the host user) still initializes. Secrets keep their own modes.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - install -m 0755 /tenantops-init/01-app-role.sh /docker-entrypoint-initdb.d/01-app-role.sh && exec docker-entrypoint.sh "$$@"
+      - tenantops-postgres
+    command: ["postgres"]
+    networks: [tenantops-db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tenantops_owner -d tenantops"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: { memory: 768m }
+    logging: *logging
+
+  tenantops-web:
+    image: tenantops-web:0.1.0
+    build: { context: ., target: web }
+    restart: unless-stopped
+    depends_on:
+      tenantops-postgres: { condition: service_healthy }
+    env_file: [.env]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/tenantops_database_url
+      TENANTOPS_ROOT_KEY_FILE: /run/secrets/tenantops_keyring
+    secrets: [tenantops_database_url, tenantops_keyring]
+    networks: [tenantops-db, tenantops-egress]
+    # Host cloudflared topology: bind to loopback only on a verified free port.
+    ports: ["127.0.0.1:${APP_PORT:-3080}:3000"]
+    read_only: true
+    tmpfs: ["/tmp", "/app/.next/cache:mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    deploy:
+      resources:
+        limits: { memory: 768m }
+    logging: *logging
+
+  # One-shot schema migration with the owner credential (not given to the long-running services).
+  # docker compose --profile tools run --rm tenantops-migrate
+  tenantops-migrate:
+    image: tenantops-web:0.1.0
+    profiles: [tools]
+    depends_on:
+      tenantops-postgres: { condition: service_healthy }
+    command: ["node", "dist/cli.mjs", "migrate"]
+    environment:
+      MIGRATION_DATABASE_URL_FILE: /run/secrets/tenantops_migration_database_url
+      DATABASE_URL_FILE: /run/secrets/tenantops_migration_database_url
+    secrets: [tenantops_migration_database_url]
+    networks: [tenantops-db]
+    logging: *logging
+
+  tenantops-worker:
+    image: tenantops-worker:0.1.0
+    build: { context: ., target: worker }
+    restart: unless-stopped
+    depends_on:
+      tenantops-postgres: { condition: service_healthy }
+    env_file: [.env]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/tenantops_database_url
+      TENANTOPS_ROOT_KEY_FILE: /run/secrets/tenantops_keyring
+      TENANTOPS_SECRET_DIR: /run/secrets/tenantops
+      # Entra sign-in is web-only. Blank values override anything in .env (empty means not set),
+      # so the worker never needs, sees or fails on the SSO client secret.
+      ENTRA_SSO_TENANT_ID: ""
+      ENTRA_SSO_CLIENT_ID: ""
+      ENTRA_SSO_CLIENT_SECRET: ""
+      ENTRA_SSO_CLIENT_SECRET_FILE: ""
+    secrets: [tenantops_database_url, tenantops_keyring]
+    volumes:
+      # Connector certificates (PFX + PEM pairs), read-only, worker only.
+      - ./secrets/connector:/run/secrets/tenantops:ro
+    networks: [tenantops-db, tenantops-egress]
+    read_only: true
+    tmpfs: ["/tmp:size=512m", "/home/node:size=64m,mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    stop_grace_period: 40s
+    deploy:
+      resources:
+        limits: { memory: 1536m }
+    logging: *logging
+
+networks:
+  tenantops-db:
+    internal: true
+  tenantops-egress: {}
+
+volumes:
+  tenantops-pgdata:
+
+secrets:
+  tenantops_postgres_password: { file: ./secrets/postgres_password }
+  tenantops_app_db_password: { file: ./secrets/app_db_password }
+  tenantops_database_url: { file: ./secrets/database_url }
+  tenantops_migration_database_url: { file: ./secrets/migration_database_url }
+  tenantops_keyring: { file: ./secrets/keyring.json }

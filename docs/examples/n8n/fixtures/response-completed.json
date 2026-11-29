@@ -1,0 +1,9 @@
+{
+  "contract": "tenantops.automation.v1",
+  "runId": "00000000-0000-4000-8000-0000000000a1",
+  "status": "completed",
+  "result": {
+    "summary": "Synthetic week summary: 2 open findings.",
+    "items": [{ "title": "high: 1" }, { "title": "medium: 1" }]
+  }
+}

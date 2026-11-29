@@ -1,0 +1,11 @@
+# Optional override for an existing cloudflared container on a shared Docker network.
+# Usage: docker compose -f compose.yaml -f compose.cloudflared.yaml up -d
+# Publish the tunnel route to http://tenantops-web:3000. The web service then needs no host port.
+services:
+  tenantops-web:
+    ports: !reset []
+    networks: [tenantops-db, tenantops-egress, proxy]
+networks:
+  proxy:
+    external: true
+    name: ${CLOUDFLARED_NETWORK:?set CLOUDFLARED_NETWORK to the existing cloudflared network name}

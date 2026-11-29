@@ -1,0 +1,49 @@
+{
+  "name": "TenantOps findings summary (synthetic example)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "8d0c7a52-0000-4000-8000-000000000001",
+      "name": "TenantOps webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tenantops-findings-summary",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "8d0c7a52-0000-4000-8000-000000000002",
+      "name": "Build summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 0],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Read-only: builds a summary from the request. No external calls, no messages.\nconst req = $input.first().json.body ?? {};\nconst findings = Array.isArray(req.context) ? req.context : [];\nconst bySeverity = {};\nfor (const f of findings) bySeverity[f.severity] = (bySeverity[f.severity] ?? 0) + 1;\nconst period = req.input?.period ?? 'week';\nreturn [{ json: {\n  contract: 'tenantops.automation.v1',\n  runId: req.runId,\n  status: 'completed',\n  result: {\n    summary: `Synthetic ${period} summary: ${findings.length} open findings` + (req.test ? ' (test run)' : '') + '.',\n    items: Object.entries(bySeverity).map(([severity, n]) => ({ title: `${severity}: ${n}` }))\n  }\n} }];"
+      }
+    },
+    {
+      "id": "8d0c7a52-0000-4000-8000-000000000003",
+      "name": "Respond to TenantOps",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [520, 0],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "TenantOps webhook": { "main": [[{ "node": "Build summary", "type": "main", "index": 0 }]] },
+    "Build summary": { "main": [[{ "node": "Respond to TenantOps", "type": "main", "index": 0 }]] }
+  },
+  "settings": {},
+  "pinData": {}
+}
