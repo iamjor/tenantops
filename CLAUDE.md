@@ -32,3 +32,12 @@ This file governs only this repository: `tenantops` - self-hosted Microsoft 365 
 ## 6. Decision Making
 
 Choose the simplest maintainable option. Ask when a decision affects architecture, security, deployment, data integrity or project direction.
+
+## 7. Release synchronization
+
+- Reusable features may originate in a separate private development repository. Port reviewed code and generic documentation into this repository as new commits on its existing history.
+- Never merge, mirror-push, fetch private refs into a public working copy, or replace this repository's history with private history.
+- Review staged changes for organization names, tenant identifiers and counts, deployment records, local paths, screenshots and credentials. Keep installation-specific changes private.
+- Validate the ported behavior with synthetic fixtures and scan the public tree and history before pushing. Record checks and limitations in public release notes without private identifiers or links.
+- A feature task is complete only when its public synchronization is done or a specific private-only reason/blocker is recorded.
+- Follow [Release workflow](docs/release-workflow.md). Never change visibility, publish releases or deploy installations without owner authorization.

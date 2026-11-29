@@ -2,7 +2,7 @@
 
 Self-hosted administration platform for Microsoft 365 tenants: service health, licensing, identity security, SharePoint storage operations, Intune compliance, groups and Teams, Exchange shared mailboxes, application credential expiry, Defender alerts, tasks, an AI assistant and an MCP endpoint.
 
-Version 0.1.0. Public-release candidate under owner review; the repository is private and the owner has selected the MIT License.
+Version 0.1.0 preview. Licensed under MIT. See the evidence and known limitations below before using an installation.
 
 ## Status
 
@@ -102,6 +102,10 @@ Docker Compose with three services (web, worker, postgres), file-mounted secrets
 ## Documentation
 
 All operator documentation is in [docs/](docs/index.md) and is also rendered inside the app at `/docs` for signed-in users.
+
+## Release workflow
+
+Reusable features are ported as reviewed, sanitized changes while this repository keeps its own continuous history. Private development history and installation data are never merged here. See [Release workflow](docs/release-workflow.md).
 
 ## Security and contributions
 

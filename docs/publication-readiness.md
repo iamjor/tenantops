@@ -2,7 +2,7 @@
 
 Audience: the repository owner and reviewers deciding whether the source can be published and whether an installation can be used in production. Reviewed 29 November 2026 for version 0.1.0.
 
-TenantOps 0.1.0 is **not production-ready** and **not cleared for publication**. The source tree has been sanitized for a public candidate (neutral defaults, no deployment records, synthetic examples only), but the repository is private, its history is not clean, and the [source publication gates](#source-publication-gates) are open.
+TenantOps 0.1.0 is **not production-ready** and **not cleared for publication**. This repository was created from a sanitized, scanned clean root (neutral defaults, no deployment records, synthetic examples only), without importing the private development history. The owner has authorized preparing a public preview. Final source publication checks remain separate from the [production gates](#production-gates).
 
 ## Evidence levels
 
@@ -44,11 +44,11 @@ Each area is rated on six separate levels. One level never implies another: synt
 
 A sanitized tree is not a cleared repository. All of these must pass, and the owner must decide, before the repository or an export is made public:
 
-1. **History.** The source tree is sanitized, but earlier commits still contain deployment-specific branding defaults, an installation record for the owner's host and observed tenant-level row counts. No credentials were found. Changing visibility of this repository publishes that history. Options: publish a clean-history export (a single new commit from the sanitized tree, see below) or rewrite history; both are owner decisions and neither has been done.
+1. **History.** A new, non-fork repository was populated with a clean root, without the private development history. The initial branch and root were checked through GitHub; two tested old development commits were not found in this repository. Keep later public history continuous; never merge private refs. See [Release workflow](release-workflow.md).
 2. **License.** The owner selected the [MIT License](../LICENSE) on 29 November 2026, with Copyright (c) 2026 Jomar Oliver Reyes. Package metadata uses MIT. Third-party notices remain in force. This decision does not establish publication rights.
-3. **Assistant workflow files.** `CLAUDE.md` and `AGENTS.md` describe the owner's development workflow, including a private documentation mirror. Keep, edit or remove before publishing.
+3. **Assistant workflow files.** The private documentation-mirror instructions were removed from the initial import. Public instructions are self-contained and require reviewed, sanitized feature ports.
 4. **Maintained secret scan.** Run a maintained scanner (gitleaks or trufflehog) over the complete tree and history of whatever is published, review its findings, and enable GitHub secret scanning. Done once by the owner with Gitleaks on the clean-history candidate built from `95d0cef`: four findings, all reviewed false positives ([release candidate](release-candidate.md#reviewed-scanner-findings)). That result covers only that candidate: every later source commit needs a new candidate and a new scan. The development repository's history was not scanned with it and is not cleared.
-5. **Rights and license review.** MIT has been selected. Confirmation of the right to publish (including any employer interest) remains pending; no visibility change is authorized by license selection.
+5. **Rights and license review.** MIT has been selected and the owner has authorized a sanitized public preview. Private organizational records must remain excluded. This records the owner's decision, not an independent legal review or a grant of third-party rights.
 6. **GitHub surfaces.** Repository description, topics, branches and tags, releases, Actions artifacts and logs, Pages, packages, issues and wiki, reviewed for the published repository. Only partly checked so far.
 7. **Screenshots.** Publish only screenshots from a demo workspace with reserved example domains.
 8. **Container images.** The image includes PnP.PowerShell and ExchangeOnlineManagement downloaded at build time and libvips (LGPL). Publishing images is a separate redistribution decision; publishing source is not.
@@ -78,3 +78,7 @@ A clean export is built from a commit with `git archive`, never by copying a wor
 - Not run: a maintained secret scanner (for example gitleaks or trufflehog) and GitHub secret scanning. Pattern scans cannot prove the absence of secrets; run a maintained scanner on the export before publishing.
 - 26 November 2026: the maintained scanner could still not be obtained in the build environment (download refused by its policy). The clean-history candidate therefore stayed local.
 - 27 November 2026: the owner ran Gitleaks 8.30.1 (git and directory modes, redacted output) on that candidate on a separate machine: four findings, all reviewed false positives, no content changed to suppress them. The candidate has not been pushed; later source changes require a rebuilt and rescanned candidate.
+
+## Clean import check, 29 November 2026
+
+The owner scanned clean root `323489bc82c5b1bb13d0b6a0bd84e4c971151b33` with Gitleaks 8.30.1 in git and directory modes. Each scan returned the same four reviewed false positives described in [release candidate](release-candidate.md#reviewed-scanner-findings). No new findings or suppressions were reported. The new repository contains this root without parents; the checked old development commits are unavailable here. These are scoped checks, not a guarantee of absence of all sensitive content. The documentation-only release-workflow update requires its own final scan before publication. Earlier audit entries above describe historical preparation, not additional imported history.

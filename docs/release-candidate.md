@@ -4,6 +4,10 @@ Audience: the maintainer preparing a clean-history copy of TenantOps for review 
 
 The development repository keeps its full history. A release candidate is a separate repository with one root commit made from a reviewed, committed tree. It carries no refs, tags, history or Git metadata from the development repository and is not a fork. The owner selected MIT on 29 November 2026. Building a candidate does not publish anything or clear publication rights and visibility; see [publication readiness](publication-readiness.md#source-publication-gates).
 
+## Scope
+
+This procedure describes the initial clean import or a separate review export. After the initial public import, use normal incremental commits and [Release workflow](release-workflow.md); do not recreate the public root for each feature or merge private history.
+
 ## Build
 
 Run from a clean checkout of the development repository, after the source commit is pushed:
