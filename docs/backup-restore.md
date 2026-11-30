@@ -82,26 +82,49 @@ Web and worker load the key ring once when they start and keep it. A running pro
 
 Exit status of `rekey`, `rekey --check`, `retire-key` and `merge-key`: 0 healthy or done; 2 values remain under another key, values do not open, or the change was refused; 3 web or worker sessions are still connected. `rekey --check` prints one summary line, `REKEY_CHECK remaining=N unreadable=N writers=N`.
 
-Add a key and re-encrypt (`tenantops_project` selected as in [step 0](deployment.md#0-select-the-installations-compose-project)):
+Select the installation's web image once (`tenantops_project` selected as in [step 0](deployment.md#0-select-the-installations-compose-project)). The one-shot key commands must run the exact image the installation runs, never a default tag that may be missing or belong to something else, and never a pulled image. This works for default installations (`tenantops-web:0.1.0`) and for test installations with their own `TENANTOPS_IMAGE_TAG`:
 
 ```bash
 cd ~/tenantops
+tenantops_web_container="$(docker compose -p "${tenantops_project:?}" ps -aq tenantops-web)"
+tenantops_image="$(docker inspect --format '{{.Image}}' "$tenantops_web_container" 2> /dev/null || true)"
+tenantops_configured_image="$(docker compose -p "$tenantops_project" config --images | grep -m1 '^tenantops-web:' || true)"
+(
+  set -eu
+  case "$tenantops_image" in
+    sha256:*) ;;
+    *) echo "No web container in project $tenantops_project; stop."; exit 1 ;;
+  esac
+  docker image inspect "$tenantops_image" > /dev/null
+  test -n "$tenantops_configured_image"
+  test "$(docker image inspect --format '{{.Id}}' "$tenantops_configured_image" 2> /dev/null)" = "$tenantops_image" ||
+    { echo "Compose would use $tenantops_configured_image, which is not the image the installation runs; stop."; exit 1; }
+  printf 'Key commands use %s (%s)\n' "$tenantops_configured_image" "$tenantops_image"
+)
+```
+
+Stop if the check fails: the configured tag is missing, points to another image, or the project has no web container. Do not build or pull to make it pass during a maintenance window. Raw `docker run` commands below use the image ID with `--pull never`; `docker compose run` commands use the configured tag, which the check proved to be the same image.
+
+Add a key and re-encrypt:
+
+```bash
 # 1. Protected backup of database and key ring first (deployment.md, step 2).
 # 2. Stop every writer.
 docker compose -p "${tenantops_project:?}" stop tenantops-web tenantops-worker
 # 3. Add and activate a new key in the key-ring file (one-shot container, no network).
-docker run --rm --network none --user 0 --mount "type=bind,src=$PWD/secrets,dst=/out" \
-  tenantops-web:0.1.0 node dist/cli.mjs generate-key --file /out/keyring.json
+docker run --rm --pull never --network none --user 0 --mount "type=bind,src=$PWD/secrets,dst=/out" \
+  "${tenantops_image:?}" node dist/cli.mjs generate-key --file /out/keyring.json
 # 4. Re-encrypt in a fresh process that loads the new key ring, then confirm at the quiet point.
 docker compose -p "${tenantops_project:?}" run --rm --no-deps tenantops-web node dist/cli.mjs rekey
 docker compose -p "${tenantops_project:?}" run --rm --no-deps tenantops-web node dist/cli.mjs rekey --check --require-quiet
-# 5. Start the services with the new key ring.
-docker compose -p "${tenantops_project:?}" up -d --no-build --wait --wait-timeout 120 tenantops-web tenantops-worker
+# 5. Recreate the services so they start with fresh mounts of the new key ring, then check from inside.
+docker compose -p "${tenantops_project:?}" up -d --no-build --force-recreate --wait --wait-timeout 120 tenantops-web tenantops-worker
+docker compose -p "${tenantops_project:?}" exec -T tenantops-web node dist/cli.mjs rekey --check
 ```
 
-Expected: step 4 reports `REKEY remaining=0 unreadable=0` and `REKEY_CHECK remaining=0 unreadable=0 writers=0` with exit status 0. Stop on exit status 3 (a writer is still connected: stop it, do not continue), and on exit status 2 (keep every key; find out which values do not open before going further). Back up the new key ring.
+Expected: step 4 reports `REKEY remaining=0 unreadable=0` and `REKEY_CHECK remaining=0 unreadable=0 writers=0` with exit status 0; step 5 reports `REKEY_CHECK remaining=0 unreadable=0` from inside the running web container (its mounted key ring opens everything) and sign-in with MFA works. Stop on exit status 3 (a writer is still connected: stop it, do not continue), and on exit status 2 (keep every key; find out which values do not open before going further). Back up the new key ring. Recreating instead of only starting the containers is the conservative choice after a key-file change: it guarantees fresh file mounts; whether a plain start also sees a replaced file has not been verified.
 
-Retire the old key later, in another window, after a verified backup with the new key ring:
+Retire the old key later, in another window, after a verified backup with the new key ring (select the image as above first):
 
 ```bash
 docker compose -p "${tenantops_project:?}" stop tenantops-web tenantops-worker
@@ -109,19 +132,20 @@ docker compose -p "${tenantops_project:?}" run --rm --no-deps tenantops-web node
 docker compose -p "${tenantops_project:?}" run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_OVERRIDE \
   -v "$PWD/secrets:/out" tenantops-web \
   node dist/cli.mjs retire-key --file /out/keyring.json --id <old key id>
-docker compose -p "${tenantops_project:?}" up -d --no-build --wait --wait-timeout 120 tenantops-web tenantops-worker
+docker compose -p "${tenantops_project:?}" up -d --no-build --force-recreate --wait --wait-timeout 120 tenantops-web tenantops-worker
+docker compose -p "${tenantops_project:?}" exec -T tenantops-web node dist/cli.mjs rekey --check
 ```
 
 The key-file commands run as root inside a one-shot container so they can replace the owner-only key ring (the web service drops all capabilities, so `retire-key` adds back only `CHOWN` and `DAC_OVERRIDE` for that one run); the replaced file keeps its owner (the application user) and mode 0600, and the commands print key ids only. `retire-key` removes the key only if it is not active, no stored value references it, every value opens without it and no other application session is connected; otherwise it changes nothing and exits 2 or 3.
 
 ### Values that do not open
 
-`rekey --check` exits 2 with `unreadable` above 0 when stored values use a key that is not in the mounted key ring, for example after an old key was removed too early (releases before the rotation fix re-encrypted only TOTP seeds and AI provider keys). The data is not lost while the missing key exists in a protected backup of an earlier key ring. Do not replace the current key ring with the backup: that would drop newer keys. Merge the missing keys instead, with writers stopped:
+`rekey --check` exits 2 with `unreadable` above 0 when stored values use a key that is not in the mounted key ring, for example after an old key was removed too early (releases before the rotation fix re-encrypted only TOTP seeds and AI provider keys). The data is not lost while the missing key exists in a protected backup of an earlier key ring. Do not replace the current key ring with the backup: that would drop newer keys. Merge the missing keys instead, with writers stopped and the image selected as above:
 
 ```bash
-docker run --rm --network none --user 0 --mount "type=bind,src=$PWD/secrets,dst=/out" \
+docker run --rm --pull never --network none --user 0 --mount "type=bind,src=$PWD/secrets,dst=/out" \
   --mount "type=bind,src=<backup directory>,dst=/backup,readonly" \
-  tenantops-web:0.1.0 node dist/cli.mjs merge-key --from /backup/keyring.json --into /out/keyring.json
+  "${tenantops_image:?}" node dist/cli.mjs merge-key --from /backup/keyring.json --into /out/keyring.json
 ```
 
-`merge-key` adds only key ids that are missing, keeps the active key and every current key, prints key ids only, and refuses without writing anything if a key id exists in both rings with different bytes (exit 2: investigate which ring is genuine; never pick one by guess). Then run `rekey` and `rekey --check --require-quiet` as above. Values are lost only if the key that encrypted them exists in no key ring and no backup.
+`merge-key` adds only key ids that are missing, keeps the active key and every current key, prints key ids only, and refuses without writing anything if a key id exists in both rings with different bytes (exit 2: investigate which ring is genuine; never pick one by guess). Then run `rekey` and `rekey --check --require-quiet`, recreate the services and check from inside as above. Values are lost only if the key that encrypted them exists in no key ring and no backup.

@@ -15,6 +15,7 @@ function sandbox(opts: { webRunning?: boolean } = {}) {
   mkdirSync(bin);
   mkdirSync(join(checkout, "secrets"), { recursive: true });
   writeFileSync(join(checkout, ".env"), "APP_PORT=3080\n");
+  writeFileSync(join(checkout, "compose.yaml"), "services: {}\n");
   writeFileSync(join(checkout, "secrets", "keyring.json"), "{}");
   writeFileSync(
     join(bin, "docker"),

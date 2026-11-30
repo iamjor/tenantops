@@ -51,6 +51,29 @@ drill_compose() {
   docker compose -p "$project" --project-directory "$work" -f "$repo/compose.yaml" --env-file "$work/.env" "$@"
 }
 
+# source_file_state PATH: present, missing, notfile or denied. The operator usually cannot traverse
+# the app-owned secrets directory, so a path the operator cannot see is checked with the same sudo
+# helper that later copies it. A failed privileged check is "denied", never "missing" or "present".
+source_file_state() {
+  if [ -f "$1" ]; then echo present; return; fi
+  if [ -e "$1" ]; then echo notfile; return; fi
+  local state
+  state="$(as_root sh -c 'if [ -f "$1" ]; then echo present; elif [ -e "$1" ]; then echo notfile; else echo missing; fi' state "$1" 2> /dev/null)" || state=""
+  case "$state" in
+    present | missing | notfile) echo "$state" ;;
+    *) echo denied ;;
+  esac
+}
+
+require_source_file() {
+  case "$(source_file_state "$1")" in
+    present) ;;
+    missing) die "$1 does not exist; run capture in the installation checkout" ;;
+    notfile) die "$1 is not a regular file" ;;
+    *) die "cannot check $1: the privileged check (sudo) failed; nothing was changed" ;;
+  esac
+}
+
 check_drill_dir() {
   [ -n "$capture" ] && [ -f "$capture/recovery-manifest.json" ] || die "--capture must name a capture directory"
   valid_project "$project"
@@ -63,7 +86,9 @@ case "$cmd" in
     valid_project "$source_project"
     [ -n "$out" ] || die "--out is required"
     [ ! -e "$out" ] || die "$out already exists; captures are never overwritten"
-    [ -f .env ] && [ -f secrets/keyring.json ] || die "run capture in the installation checkout"
+    [ -f compose.yaml ] || die "run capture in the installation checkout (compose.yaml not found)"
+    require_source_file .env
+    require_source_file secrets/keyring.json
     [ -n "$(docker compose -p "$source_project" ps -q --status running tenantops-postgres)" ] ||
       die "project $source_project has no running tenantops-postgres"
     for s in tenantops-web tenantops-worker; do
