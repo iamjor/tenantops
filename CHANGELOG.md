@@ -4,6 +4,8 @@
 
 Production hardening and verified recovery:
 
+- Documentation: the owner's Docker restore drill and key rotation cycle on a disposable test installation are recorded in the testing log, backup and restore, known limitations and publication readiness, with their limits.
+
 - Key rotation: `rekey` now re-encrypts every encrypted column (assistant memories, automation connection secrets, pending TOTP seeds and OIDC verifiers were left under the old key before) and reports what remains under another key and what does not open; `rekey --check` only counts. Removing an old key after an earlier rotation could make those values unreadable; check with `rekey --check`.
 - Restore verification: `recovery-manifest`, `verify-restore` and `check-mfa` CLI commands, and `scripts/ops/restore-drill.sh` for a disposable Docker drill (new database credentials, worker never started, source untouched). Automated drill, populated upgrade and rotation tests on synthetic data.
 - Deployment checks: `scripts/ops/preflight.sh` (secret files, ownership and modes, base URL, proxy header, SSO consistency; never prints values) and `check-deployment` (runtime-role privilege probes, key-ring readability), both part of the update procedure.

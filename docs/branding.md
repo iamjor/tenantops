@@ -62,7 +62,7 @@ Storage and recovery:
 
 - Table `branding_assets` (migration `0003`), one row per kind, bytes in PostgreSQL. Uploads never go to `public/`, the checkout, an image layer or a container path, so they survive the read-only containers and container recreation.
 - Database backups include the images; they are not encrypted, so the key ring is not needed to restore them. See [backup-restore.md](backup-restore.md).
-- Container recreation with saved branding was owner-tested on a test installation. Logo bytes survive the automated restore drill (synthetic database copy); the Docker restore drill has not been executed on an installation.
+- Container recreation with saved branding was owner-tested on a test installation. Logo bytes survive the automated restore drill (synthetic database copy) and are part of the recovery manifest's image hashes; the owner's Docker restore drill on a test installation passed its data comparison. No restore has been run on a production installation.
 
 Provenance: operator-uploaded company marks are the uploading organization's assets. They stay runtime data, are never committed, and are not covered by this repository's notices. Tests and screenshots use synthetic sample logos generated in memory.
 

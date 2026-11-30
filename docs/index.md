@@ -25,17 +25,17 @@ TenantOps self-hosts a Microsoft 365 tenant administration tool: it collects ten
 
 ## Release status
 
-| Area                                       | State in 0.1.0                                                                                |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| Local accounts, MFA, workspaces, demo data | Implemented; owner-operated test installation login and MFA                                   |
-| Read collection from a live tenant         | Implemented; not verified against a real tenant                                               |
-| License changes, Intune sync requests      | Implemented behind preview and approval; not verified against a real tenant                   |
-| Live SharePoint purge and trim             | Unavailable by design (`retention_coverage_unverified`)                                       |
-| Live identity and group actions            | Unavailable by design (`privilege_coverage_unverified`)                                       |
-| Entra SSO                                  | Implemented and tested with a fake provider only; disabled until configured                   |
-| Assistant and MCP                          | Implemented; no real AI provider called by this build                                         |
-| Assistant memory and bounded agent runs    | Implemented (per user and workspace, off by default); synthetic tests only                    |
-| Automations (n8n webhooks)                 | Implemented with a synthetic n8n stand-in; no real n8n contacted                              |
-| Backup and restore drill                   | Automated on synthetic data (database copy, upgrade, key rotation); Docker drill not executed |
+| Area                                       | State in 0.1.0                                                                                                                                 |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local accounts, MFA, workspaces, demo data | Implemented; owner-operated test installation login and MFA                                                                                    |
+| Read collection from a live tenant         | Implemented; not verified against a real tenant                                                                                                |
+| License changes, Intune sync requests      | Implemented behind preview and approval; not verified against a real tenant                                                                    |
+| Live SharePoint purge and trim             | Unavailable by design (`retention_coverage_unverified`)                                                                                        |
+| Live identity and group actions            | Unavailable by design (`privilege_coverage_unverified`)                                                                                        |
+| Entra SSO                                  | Implemented and tested with a fake provider only; disabled until configured                                                                    |
+| Assistant and MCP                          | Implemented; no real AI provider called by this build                                                                                          |
+| Assistant memory and bounded agent runs    | Implemented (per user and workspace, off by default); synthetic tests only                                                                     |
+| Automations (n8n webhooks)                 | Implemented with a synthetic n8n stand-in; no real n8n contacted                                                                               |
+| Backup and restore drill                   | Automated on synthetic data; Docker restore drill and key rotation owner-executed on a test installation; not run on a production installation |
 
 Pages marked for administrators (installation, recovery and internals) are shown in the app only to platform administrators.
